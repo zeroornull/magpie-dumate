@@ -64,6 +64,27 @@ function seatAccountId({ bceAccountId, name, cookies } = {}) {
 let deviceIdCache
 const gatewayDeviceId = () => (deviceIdCache ??= readDeviceId())
 
+// bceConsoleRequest in the desktop client stamps every console request with the
+// install channel it recorded at first launch (ChannelDistributor). No file or
+// junk means "send no channel header".
+function readDesktopChannel() {
+  try {
+    const raw = readFileSync(join(desktopUserDataDir(), "channel_distributor"), "utf8").trim()
+    return /^[\x21-\x7e]{1,64}$/.test(raw) ? raw : ""
+  } catch {
+    return ""
+  }
+}
+
+const desktopIdentityHeaders = () => {
+  const headers = {}
+  const deviceId = gatewayDeviceId()
+  if (deviceId) headers["X-Dumate-Device-Id"] = deviceId
+  const channel = readDesktopChannel()
+  if (channel) headers["X-Dumate-Channel"] = channel
+  return headers
+}
+
 const CONSOLE_BASE = "https://console.bce.baidu.com"
 const WEB_BASE = "https://dumate.baidu.com"
 const LOGIN_URL = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F"
@@ -595,27 +616,14 @@ async function consoleGet(path, cookieStr) {
 
 // ---- Dual-end daily check-in ------------------------------------------------
 
-// The activity splits the daily grant between the public Web/mobile site and
-// the PC console. They are independent ledgers: hasIssued on one origin says
-// nothing about the other. Keep the two profiles fixed to official origins; no
-// user-configurable URL and no fabricated device id. Baidu's current version
-// gate requires the same dynamic version/desktop headers on both origins.
+// The ledgers are keyed by X-Dumate-Client-Type, not by origin: `web` shows the
+// 200 of the Web/mobile site, `desktop` the PC grant, and a desktop claim
+// settles the whole day (500) for both. Only the PC end claims here; the Web end
+// is read-only status with the official web headers (client type web, no
+// dumate-version: a browser has no version to report, and sending a low one is
+// what the 410105 gate rejects). Both profiles are fixed to official origins; no
+// user-configurable URL and no fabricated device id.
 const CHECKIN_PROFILES = [
-  {
-    id: "web",
-    label: "Web 端",
-    base: WEB_BASE,
-    hostname: "dumate.baidu.com",
-    requiredCookies: ["BDUSS"],
-    headers: () => ({
-      "User-Agent": buildWebUserAgent(),
-      Accept: "application/json",
-      Origin: WEB_BASE,
-      Referer: `${WEB_BASE}/app`,
-      "dumate-version": readDesktopAppVersion(),
-      "X-Dumate-Client-Type": "desktop",
-    }),
-  },
   {
     id: "pc",
     label: "PC 端",
@@ -628,6 +636,21 @@ const CHECKIN_PROFILES = [
       Referer: `${CONSOLE_BASE}/`,
       "dumate-version": readDesktopAppVersion(),
       "X-Dumate-Client-Type": "desktop",
+      ...desktopIdentityHeaders(),
+    }),
+  },
+  {
+    id: "web",
+    label: "Web 端",
+    base: WEB_BASE,
+    hostname: "dumate.baidu.com",
+    requiredCookies: ["BDUSS"],
+    headers: () => ({
+      "User-Agent": buildWebUserAgent(),
+      Accept: "application/json",
+      Origin: WEB_BASE,
+      Referer: `${WEB_BASE}/app`,
+      "X-Dumate-Client-Type": "web",
     }),
   },
 ]
@@ -728,16 +751,7 @@ function parseCheckinState(value) {
     hasIssued: value.hasIssued,
     totalPoints: Number.isFinite(points) ? points : null,
     totalTimes: value.totalTimes,
-    issuedToast: checkinMessageText(value.issuedToast),
-    entranceText: checkinMessageText(value.entranceText),
   }
-}
-
-function otherCheckinEnd(state) {
-  const text = `${state.issuedToast} ${state.entranceText}`
-  if (/(?:前往|去|打开|登录|使用|在).{0,16}(?:PC|桌面)(?:端|客户端)?|(?:PC|桌面)(?:端|客户端)?.{0,16}(?:再领|领取|签到)/i.test(text)) return "pc"
-  if (/(?:前往|去|打开|登录|使用|在).{0,16}(?:Web|网页|网站|手机|移动)(?:端|网站)?|(?:Web|网页|网站|手机|移动)(?:端|网站)?.{0,16}(?:再领|领取|签到)/i.test(text)) return "web"
-  return ""
 }
 
 function checkinAvailability(profile, cookies) {
@@ -748,19 +762,53 @@ function checkinAvailability(profile, cookies) {
   return { profile, cookies: matched, missing }
 }
 
+// The official claim POST carries a riskContext object (desktop app.asar,
+// module 2391): static environment fields plus banti risk tokens that are empty
+// strings whenever the SDK has nothing to report. Since 2026-12-26 the gate
+// answers 410105 to a claim without it whatever dumate-version says, and empty
+// tokens are accepted — so nothing here needs the SDK.
+function checkinRiskContext(profile, cookies) {
+  const deviceHash = /^\d+\|[a-z]+\.([a-f0-9]{64})$/i.exec(gatewayDeviceId())?.[1] ?? ""
+  const baiduid = String(
+    (Array.isArray(cookies) ? cookies : []).find((c) => c?.name === "BAIDUID" && cookieMatchesHostname(c, profile.hostname))?.value ?? "",
+  ).replace(/^["']+|["']+$/g, "")
+  return {
+    app: "universe",
+    js_env: "h5",
+    jt: "",
+    z: "",
+    oz: "",
+    ver: readDesktopAppVersion().slice(0, 64),
+    ua: profile.headers()["User-Agent"].slice(0, 1024),
+    ...(deviceHash ? { c: deviceHash } : {}),
+    ...(baiduid && baiduid.length <= 256 ? { baiduid } : {}),
+  }
+}
+
 async function claimCheckinEnd(end, deadline) {
   const before = parseCheckinState(await checkinRequest(end.profile, CHECKIN_INFO_PATH, end.cookies, { deadline }))
   if (!before) {
     return { outcome: "failed", message: "签到状态解析失败（缺少布尔 hasIssued），未提交领取" }
   }
+  if (end.profile.id !== "pc") {
+    // Read-only: this plugin claims on the PC end only (see CHECKIN_PROFILES).
+    // The ledger is reported as it is; issuedToast/entranceText are static
+    // activity copy, not this account's state, so they are not parsed.
+    return before.hasIssued
+      ? { outcome: "done", message: `今日已签到（累计 ${cardText(before.totalTimes) || "?"} 天）` }
+      : { outcome: "inactive", message: "今日未签到（插件只在 PC 端领取，请用本机百度搭子登录态或含 bce-sessionid 的 Cookie）" }
+  }
   if (before.hasIssued) {
     return {
       outcome: "done",
       message: `今日已签到（累计 ${cardText(before.totalTimes) || "?"} 天）`,
-      pendingOther: otherCheckinEnd(before),
     }
   }
-  await checkinRequest(end.profile, CHECKIN_CLAIM_PATH, end.cookies, { method: "POST", body: {}, deadline })
+  await checkinRequest(end.profile, CHECKIN_CLAIM_PATH, end.cookies, {
+    method: "POST",
+    body: { riskContext: checkinRiskContext(end.profile, end.cookies) },
+    deadline,
+  })
   let after
   try {
     after = parseCheckinState(await checkinRequest(end.profile, CHECKIN_INFO_PATH, end.cookies, { deadline }))
@@ -781,7 +829,6 @@ async function claimCheckinEnd(end, deadline) {
     outcome: "claimed",
     ...(delta ? { credit: delta } : {}),
     message: `签到成功${delta ? ` +${delta} 积分` : ""}（累计 ${cardText(after.totalTimes) || "?"} 天）`,
-    pendingOther: otherCheckinEnd(after),
   }
 }
 
@@ -1483,32 +1530,16 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
               }
             }
             results.push({ ...end, ...result })
-
-            // A completed end can explicitly point at the other end. If that
-            // end has no usable cookies, do not report the whole day as done.
-            if (result.pendingOther) {
-              const other = ends.find((candidate) => candidate.profile.id === result.pendingOther)
-              if (other?.missing.length && !results.some((r) => r.profile.id === other.profile.id)) {
-                results.push({
-                  ...other,
-                  outcome: "failed",
-                  message: `缺少 ${other.missing.join(" / ")} Cookie，无法领取提示中的另一端积分`,
-                })
-              }
-            }
             // Login expiry, captcha/risk control, and budget exhaustion are
             // terminal for this run. Never retry or switch shapes to bypass.
             if (result.stop) break
           }
 
           const anyClaimed = results.some((r) => r.outcome === "claimed")
-          const unresolvedHint = results.some((r) => r.pendingOther && !results.some((other) =>
-            other.profile.id === r.pendingOther && (other.outcome === "done" || other.outcome === "claimed"),
-          ))
-          const allDone = results.every((r) => r.outcome === "done") && !unresolvedHint
+          const allDone = results.every((r) => r.outcome === "done")
           const allFailed = results.every((r) => r.outcome === "failed")
           const anyFailed = results.some((r) => r.outcome === "failed")
-          const allConfirmed = results.every((r) => r.outcome === "done" || r.outcome === "claimed") && !unresolvedHint
+          const allConfirmed = results.every((r) => r.outcome === "done" || r.outcome === "claimed")
           const outcome = anyClaimed ? "claimed" : allDone ? "done" : allFailed || anyFailed ? "failed" : "inactive"
           const credit = results.reduce((sum, r) => sum + (Number.isFinite(r.credit) ? r.credit : 0), 0)
           return {
