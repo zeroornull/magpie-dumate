@@ -38,8 +38,7 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
   `max_tokens` 预算钳制与 400 上限自学习（见「预算钳制与模型路由」）。
 - **每日签到**：magpie `checkin` hook 按官方桌面端形态领取每日登录积分（一次结算全天 500，
   积分以接口差额实时计算），并只读复核 Web 账本（Settings → Usage → Plugins 开关）。
-- **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包；
-  额度窗口按 Magpie 的 credits 形状上报，Usage 卡片还会显示「每天用掉的积分」。
+- **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包，并按来源列出「签到积分」「活动赠送（如 comate）」「订阅积分」「增购积分」；额度窗口按 Magpie 的 credits 形状上报，Usage 卡片还会显示「每天用掉的积分」。
 - **四种登录方式**：
   1. 桌面端登录态复用（读取本机 `qianfan-desktop-app/auth.json` + `.cookie-key`，**只读**）
   2. 浏览器登录（无需安装 DuMate：打开 login.bce.baidu.com 登录后，从 DevTools → Network
@@ -195,6 +194,24 @@ Web 端不发 `dumate-version`：官方 web 客户端（模块 30706）拿不到
 - `410105` 映射为版本门禁错误，不标记登录失效；验证码、风控或登录过期会立即停止本次签到。
 - 不生成或伪造设备 ID：设备 ID 与 channel 读桌面客户端自己的记录，读不到就不发。
 - Web 端自动领取未实现：官方 web 形态只验证过读取，POST 未实测。
+
+## 积分来源与用量卡（2027-01-01 实测 `quota_overview`）
+
+`GET /api/dumate/points/quota_overview?timezone=Asia/Shanghai&clientType=desktop&ignoreLoginBonus=true`
+返回 `totalPoints` / `usedPoints` 和 `subscription` / `incremental` 两个包数组。个人版实际来源组合：
+
+| 来源 | 接口位置 | 规则 | 到期/刷新 | 卡片窗口 |
+|---|---|---|---|---|
+| 签到积分 | `incremental[]`，`source: "login_bonus"`，`product: "dumate"` | 每日双端签到 500 积分（Web/手机 200 + PC 300；PC 直接签到 500），需领取（插件 `auth.checkin` 自动执行） | 每包约 30 天有效（实测 2026-12-31 包 `expireDate` 2027-01-30 23:59:59 +08），可累积，按最早到期先消耗 | 「签到积分」`aside` 行：累计已用 / 累计发放 · 剩；`runsOutAt`/`runsOut` 取最早仍有效的签到包 |
+| 活动赠送 | `incremental[]`，`source: "event_bonus"`，可能带 `product: "comate"` 等 | 一次性活动/联合活动赠送（实测 5,000 积分、`product: "comate"`、7 天有效） | 到期作废，不刷新 | 「活动赠送（comate）」`aside` 行：已用 / 发放 · 剩；仍有余额时带最早到期 |
+| 订阅积分 | `subscription[]` | Pro 25,000 积分/月、Max 100,000 积分/月（个人版按月订阅；免费版无） | 订阅周期内有效、到期清零；续订才进入下一周期 | 「订阅积分」`aside` 行：已用 / 发放 · 剩；仍有余额时带最早到期 |
+| 增购积分 | `incremental[]` 中非签到/非活动的包 | ¥10 / 5,000 积分，仅 Pro/Max 可买；升级套餐时原订阅积分转成的增量包也在此 | 自购买/转化起 1 个月，到期清零 | 「增购积分」`aside` 行：已用 / 发放 · 剩；仍有余额时带最早到期 |
+
+- **主窗口 `Points`**：`totalPoints`/`usedPoints` 是全部来源合计（实测 8,000 = 签到 6 个包 3,000 + Comate 活动赠送 5,000），参与路由；`runsOutAt`/`runsOut` 取所有仍 active 且有剩余的最早到期包及其剩余，不会把整笔余额都算成那时作废。
+- **「最近到期」文本行**：与 `Points.runsOutAt` 同一时刻，显示北京时间与届时作废金额。
+- **没有每日自动刷新**：签到要领取；订阅按月续订；活动/增购/签到包都是到期作废。因此本插件只写 `runsOutAt`/`runsOut`，不写 `resetsAt`。
+- **同钱包实证**：DuMate 与 Comate 共用同一百度账号的钱包；`quota_overview.incremental` 里实测出现 `product: "comate"` 的 `event_bonus` 5,000 分（已用完），计入 DuMate 的 `totalPoints`/`usedPoints`。插件不再把它算进签到积分，而是单列为「活动赠送（comate）」。
+- 旧版本/旧测试里的 `source: "daily_login_grant"` 仍兼容识别为签到积分；真实接口当前返回的是 `login_bonus`。
 
 ## 企业版
 

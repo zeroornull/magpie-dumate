@@ -1401,39 +1401,73 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
           if (!overview) throw overviewError ?? new Error("quota_overview 不可用")
           const total = parseFloat(overview.totalPoints) || 0
           const used = parseFloat(overview.usedPoints) || 0
-          const packs = [...(overview.subscription ?? []), ...(overview.incremental ?? [])]
+          const subscriptionPacks = Array.isArray(overview.subscription) ? overview.subscription : []
+          const incrementalPacks = Array.isArray(overview.incremental) ? overview.incremental : []
+          const packs = [...subscriptionPacks, ...incrementalPacks]
           let soonest = null
-          const daily = new Map()
+          // The real quota_overview (2027-01-01) puts check-in grants in
+          // `incremental` with source "login_bonus" (product "dumate"), and
+          // event gifts with source "event_bonus" (e.g. a 5,000-point pack
+          // with product "comate" — the same Baidu wallet is shared with
+          // Comate). Older fixtures/versions used "daily_login_grant"; keep
+          // both names. Group by source so the card shows where the points
+          // came from instead of one anonymous Points total.
+          const buckets = new Map()
+          const bucketFor = (key, name) => {
+            let b = buckets.get(key)
+            if (!b) {
+              b = { key, name, used: 0, total: 0, remaining: 0, expiry: null, products: new Set() }
+              buckets.set(key, b)
+            }
+            return b
+          }
           for (const p of packs) {
+            const status = String(p?.status || "")
+            if (status === "expired") continue
             // An active pack can be partly spent. Its own remainder, never
             // its face value, is what can still expire.
             const remaining = Math.max(0, (parseFloat(p?.totalPoints) || 0) - (parseFloat(p?.usedPoints) || 0))
             // expireDate can be null on never-expiring packs — Number(null)*1000
             // would yield 1970, so guard it.
             const expMs = p?.expireDate == null ? NaN : Number(p.expireDate) * 1000
-            if (p?.source === "daily_login_grant" && Number.isFinite(expMs) && expMs > 0) {
-              const d = daily.get(expMs) ?? { ms: expMs, used: 0, total: 0, remaining: 0 }
-              d.used += parseFloat(p?.usedPoints) || 0
-              d.total += parseFloat(p?.totalPoints) || 0
-              d.remaining += remaining
-              daily.set(expMs, d)
+            const source = String(p?.source || "")
+            let key = "incremental"
+            let name = "增购积分"
+            if (subscriptionPacks.includes(p)) {
+              key = "subscription"
+              name = "订阅积分"
+            } else if (source === "login_bonus" || source === "daily_login_grant") {
+              key = "login"
+              name = "签到积分"
+            } else if (source === "event_bonus") {
+              key = "event"
+              name = "活动赠送"
             }
-            if (p?.status !== "active" || remaining <= 0) continue
+            const b = bucketFor(key, name)
+            b.used += parseFloat(p?.usedPoints) || 0
+            b.total += parseFloat(p?.totalPoints) || 0
+            b.remaining += status === "active" ? remaining : 0
+            if (p?.product) b.products.add(String(p.product))
+            if (status === "active" && remaining > 0 && Number.isFinite(expMs) && expMs > 0) {
+              if (!b.expiry || expMs < b.expiry.ms) b.expiry = { ms: expMs, points: remaining }
+              else if (expMs === b.expiry.ms) b.expiry.points += remaining
+            }
+            if (status !== "active" || remaining <= 0) continue
             if (!Number.isFinite(expMs) || expMs <= 0) continue
             if (!soonest || expMs < soonest.ms) soonest = { ms: expMs, points: remaining }
             else if (expMs === soonest.ms) soonest.points += remaining
           }
           const windows = []
-          if (daily.size) {
-            const d = [...daily.values()].sort((a, b) => a.ms - b.ms)[0]
+          const login = buckets.get("login")
+          if (login && login.total > 0) {
             windows.push({
-              name: "Daily login",
-              used: d.total > 0 ? (100 * d.used) / d.total : 0,
-              display: `${d.used.toFixed(2)} / ${d.total.toFixed(2)} · 今日剩 ${d.remaining.toFixed(2)}`,
-              amount: d.used,
-              limit: d.total,
+              name: "签到积分",
+              used: login.total > 0 ? (100 * login.used) / login.total : 0,
+              display: `${login.used.toFixed(2)} / ${login.total.toFixed(2)} · 剩 ${login.remaining.toFixed(2)}`,
+              amount: login.used,
+              limit: login.total,
               unit: "points",
-              ...(d.remaining > 0 ? { runsOutAt: new Date(d.ms).toISOString(), runsOut: d.remaining } : {}),
+              ...(login.expiry ? { runsOutAt: new Date(login.expiry.ms).toISOString(), runsOut: login.expiry.points } : {}),
               // This is a view of packs already included in Points, not an
               // additional balance or a second pool for routing to count.
               aside: true,
@@ -1453,13 +1487,35 @@ export const DuMatePlugin = async (input = {}, options = {}) => {
               : {}),
           })
           // PR#8: the soonest expiry as its own text row (Beijing time).
+          // No numeric `used` on purpose: magpie treats a window that carries
+          // `used` as a percentage window and then drops `text` when it stores
+          // the reading. Leaving `used` out and marking the row `aside` keeps
+          // it an informational row (the host normalizes it to used:0 + text
+          // + aside, like every other text window).
           if (soonest) {
             windows.push({
               name: "最近到期",
-              used: 0,
               display: `${formatBeijingDateTime(soonest.ms)} (${Math.min(Math.max(0, total - used), soonest.points).toFixed(2)} 积分)`,
               text: true,
+              aside: true,
               runsOutAt: new Date(soonest.ms).toISOString(),
+            })
+          }
+          // Remaining source views (aside, already included in Points).
+          // Appended after Points/最近到期 so existing window positions stay.
+          for (const key of ["event", "subscription", "incremental"]) {
+            const b = buckets.get(key)
+            if (!b || b.total <= 0) continue
+            const suffix = key === "event" && b.products.size ? `（${[...b.products].join("/")}）` : ""
+            windows.push({
+              name: b.name + suffix,
+              used: b.total > 0 ? (100 * b.used) / b.total : 0,
+              display: `${b.used.toFixed(2)} / ${b.total.toFixed(2)} · 剩 ${b.remaining.toFixed(2)}`,
+              amount: b.used,
+              limit: b.total,
+              unit: "points",
+              ...(b.expiry ? { runsOutAt: new Date(b.expiry.ms).toISOString(), runsOut: b.expiry.points } : {}),
+              aside: true,
             })
           }
           return {

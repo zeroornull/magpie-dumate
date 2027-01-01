@@ -103,6 +103,18 @@ try {
   if (!expWin || expWin.name !== "最近到期" || !expWin.text || !/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(expWin.display)) {
     throw new Error("最近到期窗口异常: " + JSON.stringify(expWin))
   }
+  // 信息行必须不带数值 used 且标 aside：宿主会把带 used 的窗口当百分比窗口并丢掉 text。
+  if ("used" in expWin) throw new Error("最近到期是信息行，不应带 used: " + JSON.stringify(expWin))
+  if (expWin.aside !== true) throw new Error("最近到期信息行应带 aside:true: " + JSON.stringify(expWin))
+  if (!expWin.runsOutAt) throw new Error("最近到期信息行应保留 runsOutAt: " + JSON.stringify(expWin))
+  // 宿主归一化契约：没有 amount/limit/balance 的窗口都是信息行，不得带数值 used，且必须是 aside。
+  for (const win of u.windows) {
+    if (win.amount === undefined && win.limit === undefined && win.balance === undefined) {
+      if (typeof win.used === "number") throw new Error("无金额字段的信息行不应带数值 used: " + JSON.stringify(win))
+      if (win.aside !== true) throw new Error("无金额字段的信息行应带 aside:true: " + JSON.stringify(win))
+    }
+  }
+  ok("最近到期信息行：无 used、text:true、aside:true；无金额字段的窗口均满足宿主归一化契约")
   if (u.plan !== "已签到 5 天") throw new Error("plan: " + u.plan)
   ok(`used=${w.used.toFixed(2)}%, runsOut=5000（expired 包被正确忽略）, 最近到期=${expWin.display}, plan 正确`)
   // Magpie 的「每天用掉的积分」不是插件画的：它按 usage window 的
