@@ -1,5 +1,5 @@
 {
-  "name": "magpie-dumate",
+  "name": "magpie-dumate-repair",
   "version": "0.7.1",
   "description": "Baidu DuMate (百度搭子) personal points as a Magpie provider: cross-platform desktop sign-in, real model catalog, daily check-in, balance display",
   "type": "module",

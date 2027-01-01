@@ -233,7 +233,7 @@ Web 端不发 `dumate-version`：官方 web 客户端（模块 30706）拿不到
 先给插件设置企业工作台域名（协议必须是 `https`，必须是 `dumate.cn` 裸主机名，末尾斜杠会被忽略）：
 
 ```bash
-magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn"}'
+magpie plugin options magpie-dumate-repair '{"enterpriseBase":"https://<slug>.dumate.cn"}'
 ```
 
 然后在 `magpie plugin login dumate` 里选「百度搭子企业版（企业工作台 Cookie）」：
