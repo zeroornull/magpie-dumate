@@ -202,7 +202,7 @@ Web 端不发 `dumate-version`：官方 web 客户端（模块 30706）拿不到
 
 | 来源 | 接口位置 | 规则 | 到期/刷新 | 卡片窗口 |
 |---|---|---|---|---|
-| 签到积分 | `incremental[]`，`source: "login_bonus"`，`product: "dumate"` | 每日双端签到 500 积分（Web/手机 200 + PC 300；PC 直接签到 500），需领取（插件 `auth.checkin` 自动执行） | 每包约 30 天有效（实测 2026-12-31 包 `expireDate` 2027-01-30 23:59:59 +08），可累积，按最早到期先消耗 | 「签到积分」`aside` 行：累计已用 / 累计发放 · 剩；`runsOutAt`/`runsOut` 取最早仍有效的签到包 |
+| 签到积分 | `incremental[]`，`source: "login_bonus"`，`product: "dumate"` | 每日签到共 500 积分（账本按 client-type 分；PC 端一次结算全天 500 并同步 Web 账本，插件 `auth.checkin` 自动在 PC 端领取） | 每包约 30 天有效（实测 2026-12-31 包 `expireDate` 2027-01-30 23:59:59 +08），可累积，按最早到期先消耗 | 「签到积分」`aside` 行：累计已用 / 累计发放 · 剩；`runsOutAt`/`runsOut` 取最早仍有效的签到包 |
 | 活动赠送 | `incremental[]`，`source: "event_bonus"`，可能带 `product: "comate"` 等 | 一次性活动/联合活动赠送（实测 5,000 积分、`product: "comate"`、7 天有效） | 到期作废，不刷新 | 「活动赠送（comate）」`aside` 行：已用 / 发放 · 剩；仍有余额时带最早到期 |
 | 订阅积分 | `subscription[]` | Pro 25,000 积分/月、Max 100,000 积分/月（个人版按月订阅；免费版无） | 订阅周期内有效、到期清零；续订才进入下一周期 | 「订阅积分」`aside` 行：已用 / 发放 · 剩；仍有余额时带最早到期 |
 | 增购积分 | `incremental[]` 中非签到/非活动的包 | ¥10 / 5,000 积分，仅 Pro/Max 可买；升级套餐时原订阅积分转成的增量包也在此 | 自购买/转化起 1 个月，到期清零 | 「增购积分」`aside` 行：已用 / 发放 · 剩；仍有余额时带最早到期 |
